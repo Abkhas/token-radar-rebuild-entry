@@ -655,6 +655,9 @@ export interface RadarData {
     watchlist: number;
     watchlist_covered: number;
     aside_by_code: { code: string; label: string; n: number }[];
+    /** The universe's TVL, split three ways: what each bucket holds, and its largest member. */
+    buckets: { key: 'ranked' | 'live' | 'aside'; n: number; tvl_usd: number; max_usd: number }[];
+    tvl_usd: number;
   };
   model: {
     version: string;
@@ -681,7 +684,7 @@ export interface RadarData {
   rows: BoardRow[];
   ghosts: GhostRow[];
   live: LiveRow[];
-  checks: { ranks: boolean; monotone: boolean; watchlist: boolean; distinct_values: number; sum_implied: number };
+  checks: { ranks: boolean; monotone: boolean; watchlist: boolean; distinct_values: number; sum_implied: number; buckets: boolean };
 }
 
 /** Round to whole dollars. */
@@ -924,6 +927,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants): RadarData
     asideByCode.set(r.code, e);
   }
   const watch = new Set(snapshot.watchlist);
+  const bucketOf = (rows: SnapshotProtocol[]) => ({ n: rows.length, tvl_usd: rows.reduce((s, p) => s + p.tvl_usd, 0), max_usd: rows.reduce((s, p) => Math.max(s, p.tvl_usd), 0) });
+  const buckets = [
+    { key: 'ranked' as const, ...bucketOf(ranked) },
+    { key: 'live' as const, ...bucketOf(live) },
+    { key: 'aside' as const, ...bucketOf(aside) },
+  ];
+  const tvl = buckets.reduce((s, b) => s + b.tvl_usd, 0);
   return {
     meta: {
       as_of: asOf,
@@ -936,6 +946,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants): RadarData
       watchlist: snapshot.watchlist.length,
       watchlist_covered: board.filter((r) => watch.has(r.slug)).length,
       aside_by_code: [...asideByCode.values()].sort((a, b) => b.n - a.n),
+      buckets,
+      tvl_usd: tvl,
     },
     model: {
       version: MODEL_VERSION,
@@ -968,6 +980,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants): RadarData
       watchlist: snapshot.watchlist.every((s) => board.some((r) => r.slug === s)),
       distinct_values: new Set(board.map((r) => r.implied_value_usd)).size,
       sum_implied: board.reduce((s, r) => s + r.implied_value_usd, 0),
+      // The three buckets partition the universe: every protocol counted once, every dollar of TVL once.
+      buckets: buckets.reduce((s, b) => s + b.n, 0) === snapshot.protocols.length && Math.abs(tvl - snapshot.protocols.reduce((s, p) => s + p.tvl_usd, 0)) < 1,
     },
   };
 }

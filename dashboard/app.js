@@ -33,6 +33,9 @@ const LOG = (() => {
 
 const rankAt = (r) => ((r - 1) / (R.rows.length - 1)) * 100;
 
+/** The three buckets of the universe, by key, for the inversion headline and the ledger. */
+const BUCKET = Object.fromEntries(R.meta.buckets.map((b) => [b.key, b]));
+
 // ------------------------------------------------------------------ the board
 
 function row(r) {
@@ -116,6 +119,7 @@ function boardView(filter = null) {
       <div class="kpi"><span class="huge alt">${R.meta.watchlist_covered}<span class="slash">/</span>${R.meta.watchlist}</span><span class="klabel">watchlist names<br>on the board</span></div>
       <div class="lede">
         <p class="eq"><b>${R.meta.all}</b> protocols = <b>${R.meta.ranked}</b> ranked + <b>${R.meta.live}</b> live + <b>${R.meta.aside}</b> set aside</p>
+        <p class="eq inv">the ${R.meta.ranked} ranked hold <b>${pct(BUCKET.ranked.tvl_usd / R.meta.tvl_usd, 1)}</b> of the ${money(R.meta.tvl_usd)} TVL: the other ${pct(1 - BUCKET.ranked.tvl_usd / R.meta.tvl_usd, 1)} already trades or is set aside</p>
         <p class="dek">A protocol that records no token gets an implied value if it launches: a size curve from the protocols that already trade, times the odds it records a token. The set-aside giants are never ranked. Every number on this page re-derives from the sealed snapshot.</p>
       </div>
     </div>
@@ -346,7 +350,12 @@ function modelView() {
     </div>
     <div class="card checks">
       <h2>The board's own checks</h2>
-      <p class="note">Ranks 1..N exactly once: ${R.checks.ranks ? 'yes' : 'no'} · implied value never rises with rank: ${R.checks.monotone ? 'yes' : 'no'} · every watchlist name on the board: ${R.checks.watchlist ? 'yes' : 'no'} · distinct implied values: ${R.checks.distinct_values} of ${R.rows.length} · sum of implied values: ${money(R.checks.sum_implied)}. The snapshot is sealed; no number here was fetched at render time.</p>
+      <p class="note">Ranks 1..N exactly once: ${R.checks.ranks ? 'yes' : 'no'} · implied value never rises with rank: ${R.checks.monotone ? 'yes' : 'no'} · every watchlist name on the board: ${R.checks.watchlist ? 'yes' : 'no'} · the three buckets add up to the universe: ${R.checks.buckets ? 'yes' : 'no'} · distinct implied values: ${R.checks.distinct_values} of ${R.rows.length} · sum of implied values: ${money(R.checks.sum_implied)}. The snapshot is sealed; no number here was fetched at render time.</p>
+    </div>
+    <div class="card ledger">
+      <h2>The whole universe, in three buckets</h2>
+      <p class="note">Every protocol is counted once, and every dollar of the ${money(R.meta.tvl_usd)} TVL lands in exactly one bucket. The inversion: the board ranks the ${R.meta.ranked} protocols that hold the least TVL, because the biggest holders already have a token or are a wrapped, staked, bridged or exchange product.</p>
+      <table class="tbl"><thead><tr><th>bucket</th><th>protocols</th><th>TVL</th><th>share</th><th>largest member</th></tr></thead><tbody>${R.meta.buckets.map((b) => `<tr><td>${b.key === 'ranked' ? 'ranked pre-token' : b.key === 'live' ? 'live (already trades)' : 'set aside (never ranked)'}</td><td class="num">${b.n}</td><td class="num">${money(b.tvl_usd)}</td><td class="num">${pct(b.tvl_usd / R.meta.tvl_usd, 1)}</td><td class="num">${money(b.max_usd)}</td></tr>`).join('')}<tr><td><b>all</b></td><td class="num"><b>${R.meta.all}</b></td><td class="num"><b>${money(R.meta.tvl_usd)}</b></td><td class="num"><b>100%</b></td><td class="num">–</td></tr></tbody></table>
     </div>
   </section>`;
 }
