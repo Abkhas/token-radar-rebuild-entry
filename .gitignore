@@ -1,0 +1,6 @@
+# Build output: the entrypoint writes it, the gate rebuilds it.
+out/
+# The kit as it arrived, and the exploration code that is not part of the entry.
+kit.tar.gz
+token-radar-01-kit/
+scratch/
