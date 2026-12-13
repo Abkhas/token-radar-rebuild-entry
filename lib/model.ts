@@ -431,6 +431,7 @@ export interface Metrics {
   n: number;
   positives: number;
   brier: number;
+  logloss: number;
   auc: number;
   ece: number;
 }
@@ -439,8 +440,13 @@ export interface Metrics {
 export function metrics(rows: SnapshotProtocol[], ps: number[], keep?: (p: SnapshotProtocol) => boolean): Metrics {
   const pairs = rows.map((p, i) => ({ p, q: ps[i]! })).filter(({ p }) => keep === undefined || keep(p));
   const n = pairs.length;
-  if (n === 0) return { n: 0, positives: 0, brier: 0, auc: 0.5, ece: 0 };
+  if (n === 0) return { n: 0, positives: 0, brier: 0, logloss: 0, auc: 0.5, ece: 0 };
   const brier = pairs.reduce((s, { p, q }) => s + (q - (recordsToken(p) ? 1 : 0)) ** 2, 0) / n;
+  // The log loss, clipped at 1e-12 so a confident miss is large but finite.
+  const logloss = -pairs.reduce((s, { p, q }) => {
+    const y = recordsToken(p) ? 1 : 0;
+    return s + (y === 1 ? Math.log(Math.max(q, 1e-12)) : Math.log(Math.max(1 - q, 1e-12)));
+  }, 0) / n;
   const pos = pairs.filter(({ p }) => recordsToken(p)).map(({ q }) => q);
   const neg = pairs.filter(({ p }) => !recordsToken(p)).map(({ q }) => q);
   let wins = 0;
@@ -455,7 +461,7 @@ export function metrics(rows: SnapshotProtocol[], ps: number[], keep?: (p: Snaps
     const obs = inBin.filter(({ p }) => recordsToken(p)).length / inBin.length;
     ece += (inBin.length / n) * Math.abs(mp - obs);
   }
-  return { n, positives: pos.length, brier, auc, ece };
+  return { n, positives: pos.length, brier, logloss, auc, ece };
 }
 
 /** One calibration bin: its range, rows, mean odds and observed share. */
@@ -719,23 +725,37 @@ function actionFor(p: SnapshotProtocol, capital: number): string {
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** The fork's verdict in one sentence, with the numbers that decided it. */
+function verdictLine(f: FarmNumbers): string {
+  const dollars = (n: number) => '$' + Math.round(Math.abs(n)).toLocaleString('en-US');
+  if (f.verdict === 'FARM') return `The fork says FARM: net ${f.net >= 0 ? '+' : '−'}${dollars(f.net)} and ${dollars(f.per_hour)}/h clears $${FARM_MARGINAL_BELOW}/h. Farm it, and size the position to the ${dollars(f.position)} above.`;
+  if (f.verdict === 'MARGINAL') return `The fork says MARGINAL: ${dollars(f.per_hour)}/h sits between $${FARM_SKIP_BELOW}/h and $${FARM_MARGINAL_BELOW}/h. Farm it only if the protocol's own rewards are worth more than the token hope.`;
+  if (f.verdict === 'SKIP') return `The fork says SKIP: ${dollars(f.per_hour)}/h is under $${FARM_SKIP_BELOW}/h. Do a deposit only if you would use the protocol anyway.`;
+  return `The fork says NEVER FARM: ${f.net <= 0 ? `net ${f.net >= 0 ? '+' : '−'}${dollars(f.net)} is not positive` : `the launch odds are under ${Math.round(FARM_ODDS_FLOOR * 100)}%`}. Skip the position and the gas.`;
+}
+
 /**
- * A ranked protocol's farm plan: ten steps, each an action with a cost and a time, derived from
- * the protocol's own record (category, chain, TVL, age, seven-day growth).
+ * A ranked protocol's farm plan: eleven steps, each an action with a cost and a time, derived from
+ * the protocol's own record (category, chain, TVL, age, seven-day growth) and its farm verdict.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null, odds: number): string[] {
+export function farmSteps(p: SnapshotProtocol, age: number | null, odds: number, farm: FarmNumbers): string[] {
   const chain = mainChain(p);
   const capital = capitalFor(p.tvl_usd);
-  const hold = holdDaysFor(age);
+  const hold = farm.verdict === 'NEVER' ? 0 : holdDaysFor(age);
   const growth = growthOf(p);
   const unwindAt = Math.round(p.tvl_usd * 0.7);
   const oddsLine = odds < FARM_ODDS_FLOOR ? 'The odds model puts this launch under 20%: farm only for the protocol, never for a token.' : `The odds model puts a launch at about ${Math.round(odds * 100)}%: farm for the protocol first and the token second.`;
+  const action = actionFor(p, capital);
+  const framed = farm.verdict === 'NEVER' ? `Only if you would use the protocol anyway: ${action[0].toLowerCase()}${action.slice(1)}` : action;
   return [
     stepText('Make a wallet for this position alone, with no other funds in it, and keep its backup offline.', 'under $1 of gas to create it', '5 minutes'),
-    stepText(actionFor(p, capital), `$${capital} of capital and $4 to $8 of gas`, '15 minutes'),
+    stepText(framed, `$${capital} of capital and $4 to $8 of gas`, '15 minutes'),
     stepText(oddsLine, 'nothing', '5 minutes'),
+    stepText(verdictLine(farm), 'nothing', '5 minutes'),
     stepText('Do one qualifying action each week (a deposit, a borrow, a swap or a vote) so the activity spans several weeks.', 'about $2 of gas a week', '10 minutes a week'),
-    stepText(`Hold for at least ${hold} days before moving anything, so more than one record counts it.`, `the $${capital} stays in the position`, `${hold} days`),
+    farm.verdict === 'NEVER'
+      ? stepText('No hold: nothing is deposited, so there is nothing to keep in place.', 'nothing', 'none')
+      : stepText(`Hold for at least ${hold} days before moving anything, so more than one record counts it.`, `the $${capital} stays in the position`, `${hold} days`),
     stepText(growth < -10 ? `TVL fell ${Math.abs(growth).toFixed(1)}% in seven days: cut the position now rather than wait for the next snapshot.` : `Watch TVL: if it falls under $${unwindAt.toLocaleString('en-US')} (30% below today), unwind.`, 'nothing to watch it', '5 minutes a week'),
     stepText("Open the protocol's own page and check whether it publishes points, a token or an airdrop, and read its terms.", 'nothing', '10 minutes'),
     stepText('Claim only from the link the protocol itself publishes, and never pay a fee to claim.', 'no fee, and a fee is the scam', '10 minutes'),
@@ -796,7 +816,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants): BoardRow[
       rank_low: Math.min(rankLow, i + 1),
       rank_high: Math.max(rankHigh, i + 1),
       farm,
-      farm_steps: farmSteps(s.p, ageDays(asOf, s.p.listed_at), s.odds),
+      farm_steps: farmSteps(s.p, ageDays(asOf, s.p.listed_at), s.odds, farm),
     };
   });
 }

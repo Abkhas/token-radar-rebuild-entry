@@ -67,8 +67,37 @@ function row(r) {
 
 const VERDICTS = ['FARM', 'MARGINAL', 'SKIP', 'NEVER'];
 
+/** The state of the board's view: a verdict filter, a search text and a sort column. */
+const view = { filter: null, search: '', sort: 'rank', desc: false };
+
+/** The rows the controls select, in the order the sort picks. */
+function shownRows() {
+  const q = view.search.trim().toLowerCase();
+  const rows = R.rows.filter(
+    (r) => (view.filter === null || r.farm.verdict === view.filter) && (q === '' || r.name.toLowerCase().includes(q) || r.slug.includes(q) || (r.category ?? '').toLowerCase().includes(q)),
+  );
+  const key = {
+    rank: (r) => r.rank,
+    name: (r) => r.name.toLowerCase(),
+    value: (r) => r.implied_value_usd,
+    odds: (r) => r.odds,
+    net: (r) => r.farm.net,
+    perhour: (r) => r.farm.per_hour,
+  }[view.sort];
+  const sign = view.desc ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    const x = key(a);
+    const y = key(b);
+    return x === y ? a.rank - b.rank : (x < y ? -1 : 1) * sign;
+  });
+}
+
 function boardView(filter = null) {
-  const rows = filter === null ? R.rows : R.rows.filter((r) => r.farm.verdict === filter);
+  if (filter !== view.filter) {
+    view.filter = filter;
+    view.search = '';
+  }
+  const rows = shownRows();
   const chips = [null, ...VERDICTS]
     .map((v) => {
       const n = v === null ? R.rows.length : R.rows.filter((r) => r.farm.verdict === v).length;
@@ -92,14 +121,29 @@ function boardView(filter = null) {
     </div>
   </section>
   <div class="cols">
-    <div class="colhead"><span>The board</span><span>${rows.length} rows · implied value · 50% interval · odds · farm fork · rank range</span></div>
-    <div class="filters">${chips}</div>
+    <div class="colhead"><span>The board</span><span id="boardstat">${rows.length} rows · implied value · 50% interval · odds · farm fork · rank range</span></div>
+    <div class="controls">
+      <div class="filters">${chips}</div>
+      <input id="search" class="search" type="search" placeholder="find a protocol, a category" value="${esc(view.search)}">
+    </div>
   </div>
   <table class="board">
-    <thead><tr><th>#</th><th>protocol</th><th>implied value · P25–P75</th><th>launch odds</th><th>fork</th><th>net</th><th>$/h</th><th>rank</th></tr></thead>
-    <tbody>${rows.map(row).join('')}</tbody>
+    <thead><tr>${[
+      ['rank', '#'],
+      ['name', 'protocol'],
+      ['value', 'implied value · P25–P75'],
+      ['odds', 'launch odds'],
+      [null, 'fork'],
+      ['net', 'net'],
+      ['perhour', '$/h'],
+      [null, 'rank'],
+    ]
+      .map(([k, label]) => (k === null ? `<th>${label}</th>` : `<th class="sort ${view.sort === k ? 'on' : ''}" data-sort="${k}">${label}${view.sort === k ? (view.desc ? ' ↓' : ' ↑') : ''}</th>`))
+      .join('')}</tr></thead>
+    <tbody id="rows">${rows.map(row).join('')}</tbody>
   </table>
-  <footer class="foot">Click a row for its farm plan, its fork and the formula's arithmetic. <a href="#model">The model, the ${R.ghosts.length} set-aside giants and the checks →</a></footer>`;
+  ${rows.length === 0 ? '<p class="foot">No protocol matches that search. Clear it to see the board.</p>' : ''}
+  <footer class="foot">Click a row for its farm plan, its fork and the formula's arithmetic. <a href="#model">The model, the ${R.ghosts.length} set-aside giants and the checks →</a> · <a href="#live">the ${R.live.length} live-token protocols →</a></footer>`;
 }
 
 // ------------------------------------------------------------------ the detail
@@ -170,7 +214,7 @@ function detailView(slug) {
         <p class="note" id="flipnote">The base is the sealed record. Each flip moves the size curve and the odds together, and the fork is re-decided.</p>
       </div>
       <div class="card steps">
-        <h2>The ten-step farm plan</h2>
+        <h2>The farm plan</h2>
         <ol>${r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
       </div>
     </div>
@@ -192,7 +236,56 @@ P25/P75= value × e^(∓${M.p25_z} × σ × ln 10),  σ = ${sigma.toFixed(4)}
   </section>`;
 }
 
+// ------------------------------------------------------------------ the live tokens
+
+/** The protocols that already trade: the market's own value, never the radar's estimate. */
+function liveView() {
+  const rows = R.live
+    .map(
+      (p) => `<tr><td><span class="nm">${esc(p.name)}</span><span class="sub2">${esc(p.category ?? 'no category')} · ${esc((p.chains || []).slice(0, 2).join(', ') || 'no chain')}</span></td>
+      <td class="num">${p.mcap_usd === null ? 'no cap' : money(p.mcap_usd)}</td>
+      <td class="num">${money(p.tvl_usd)}</td>
+      <td class="num">${p.mcap_usd === null ? '–' : (p.mcap_usd / p.tvl_usd).toFixed(2) + '×'}</td>
+      <td class="num">${p.change_7d === null ? 'n/a' : (p.change_7d > 0 ? '+' : '') + p.change_7d.toFixed(1) + '%'}</td></tr>`,
+    )
+    .join('');
+  return `
+  <header class="mast">
+    <a class="back" href="#">← the board</a>
+    <div class="stamp">${R.meta.live} protocols that already trade · ${esc(R.meta.as_of)}</div>
+  </header>
+  <section class="model">
+    <h1>Already trading</h1>
+    <p class="note">The ${R.live.length} largest by market cap of the ${R.meta.live}. These protocols record a token, so the radar never ranks them: their value is the market's, not a launch estimate. The size curve is fitted on the ones with a market cap, and every pre-token row is priced from that curve. The ${R.meta.aside} set-aside protocols, whose TVL is a wrapped, staked, bridged or exchange product, are on <a href="#model">the model page</a>.</p>
+    <table class="board"><thead><tr><th>protocol</th><th>market cap</th><th>TVL</th><th>cap / TVL</th><th>7d</th></tr></thead><tbody>${rows}</tbody></table>
+  </section>`;
+}
+
 // ------------------------------------------------------------------ the model
+
+/**
+ * The calibration plot: a dot per non-empty bin at (mean odds, observed share) on a square
+ * where the diagonal is perfect calibration. Inline SVG, sized in the page.
+ */
+function calChart() {
+  const W = 200;
+  const H = 214;
+  const pad = 26;
+  const bottom = H - 24;
+  const span = W - pad - 12;
+  const at = (x) => pad + x * span;
+  const bins = M.odds.calibration.filter((b) => b.n > 0);
+  const dots = bins
+    .map((b) => `<circle cx="${at(b.mean_p).toFixed(1)}" cy="${(bottom - b.observed * span).toFixed(1)}" r="${Math.min(7, 2.5 + Math.sqrt(b.n) / 3).toFixed(1)}"><title>${b.n} rows: mean odds ${pct(b.mean_p, 1)}, observed ${pct(b.observed, 1)}</title></circle>`)
+    .join('');
+  return `<svg class="calchart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="calibration: mean odds against observed share">
+        <rect x="${pad}" y="${bottom - span}" width="${span}" height="${span}" class="frame"></rect>
+        <line x1="${at(0)}" y1="${bottom}" x2="${at(1)}" y2="${bottom - span}" class="diag"></line>
+        ${dots}
+        <text x="${at(0.5)}" y="${H - 6}" class="ax">mean odds</text>
+        <text x="10" y="${bottom - span / 2}" class="ax" transform="rotate(-90 10 ${bottom - span / 2})">observed</text>
+      </svg>`;
+}
 
 function modelView() {
   const cal = M.odds.calibration
@@ -228,13 +321,15 @@ function modelView() {
         <h2>How it scores</h2>
         <div class="score">
           <div><span class="huge">${M.odds.metrics_all.brier.toFixed(4)}</span><span class="klabel">Brier, all ${M.odds.metrics_all.n} rows</span></div>
+          <div><span class="huge">${M.odds.metrics_all.logloss.toFixed(4)}</span><span class="klabel">log loss, all rows</span></div>
           <div><span class="huge">${M.odds.metrics_all.auc.toFixed(4)}</span><span class="klabel">AUC, all rows</span></div>
           <div><span class="huge alt">${M.odds.metrics_comparable.auc.toFixed(4)}</span><span class="klabel">AUC, the ${M.odds.metrics_comparable.n} comparable</span></div>
         </div>
-        <p class="note">The comparable set leaves out the ${R.meta.aside} set-aside rows, whose records are a product of a token that already trades. ECE ${M.odds.metrics_all.ece.toFixed(4)}.</p>
+        <p class="note">The comparable set leaves out the ${R.meta.aside} set-aside rows, whose records are a product of a token that already trades. On it: Brier ${M.odds.metrics_comparable.brier.toFixed(4)} · log loss ${M.odds.metrics_comparable.logloss.toFixed(4)} · ECE ${M.odds.metrics_all.ece.toFixed(4)}.</p>
       </div>
       <div class="card">
         <h2>Calibration</h2>
+        ${calChart()}
         <table class="tbl"><thead><tr><th>odds bin</th><th>n</th><th>mean odds</th><th>observed</th><th>gap</th></tr></thead><tbody>${cal}</tbody></table>
         <h2>Ablation</h2>
         <table class="tbl"><thead><tr><th>variant</th><th>Brier</th><th>AUC</th><th>ρ vs full</th><th>top 10 kept</th></tr></thead><tbody>${abl}</tbody></table>
@@ -263,13 +358,38 @@ function render() {
   const app = $('#app');
   if (hash.startsWith('#row/')) app.innerHTML = detailView(hash.slice(5));
   else if (hash === '#model') app.innerHTML = modelView();
+  else if (hash === '#live') app.innerHTML = liveView();
   else if (hash.startsWith('#filter/')) app.innerHTML = boardView(hash.slice(8));
   else app.innerHTML = boardView();
   if (hash.startsWith('#row/')) wireScenarios();
+  else if (!hash.startsWith('#row/') && !hash.startsWith('#model') && !hash.startsWith('#live')) wireBoard();
 }
 
 function open(slug) {
   location.hash = '#row/' + slug;
+}
+
+function wireBoard() {
+  const search = $('#search');
+  if (search !== null) {
+    search.addEventListener('input', () => {
+      view.search = search.value;
+      const rows = shownRows();
+      $('#rows').innerHTML = rows.map(row).join('');
+      $('#boardstat').textContent = `${rows.length} rows · implied value · 50% interval · odds · farm fork · rank range`;
+    });
+  }
+  $$('th.sort').forEach((th) =>
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (view.sort === key) view.desc = !view.desc;
+      else {
+        view.sort = key;
+        view.desc = key !== 'rank' && key !== 'name';
+      }
+      render();
+    }),
+  );
 }
 
 function wireScenarios() {
